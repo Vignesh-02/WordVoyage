@@ -66,16 +66,15 @@ def _short_meaning_no_ellipsis(text: str, max_len: int = 96) -> str:
 def build_main_caption(payload: dict) -> str:
     word = payload["word"]
     language = payload["language"]
-    transliteration = payload.get("transliteration", "").strip()
+    pronunciation = str(payload.get("pronunciation", "")).strip()
     meaning = _short_meaning_no_ellipsis(payload.get("meaning", ""), 96)
 
-    translit_line = ""
-    if language.strip().casefold() != "english" and transliteration:
-        translit_line = f"How to say it: {transliteration}\n"
+    language_origin = language
+    if pronunciation:
+        language_origin = f"{language} · {pronunciation}"
 
     body = (
-        f"Today's word is '{word}' ({language}).\n"
-        f"{translit_line}"
+        f"Today's word is '{word}' ({language_origin}).\n"
         f"Meaning: {meaning}\n\n"
         "Have you seen this word before?\n"
         "Tell us how you use it."

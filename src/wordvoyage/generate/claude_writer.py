@@ -4,6 +4,9 @@ import json
 import re
 from datetime import date
 
+from wordvoyage.generate.language_rotation import language_for_date, validate_language
+
+
 def _extract_json_object(text: str) -> str | None:
     stripped = text.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
@@ -194,6 +197,9 @@ def _claude_generate(
     model: str,
     target_date: date,
     excluded_words: list[str] | None = None,
+    *,
+    target_language: str,
+    rejected_words: list[str] | None = None,
 ) -> tuple[dict | None, str]:
     if not api_key:
         return None, "CLAUDE_API_KEY is missing."
@@ -209,11 +215,15 @@ You are writing one "word of the day" for a social media account.
 Return STRICT JSON only.
 
 Date: {target_date.isoformat()}
-Priority languages: Spanish, Japanese, Brazilian Portuguese, French, Korean, Italian, German, English with foreign origins.
+Today's language: {target_language}.
+Choose exactly one word used in {target_language}. Do not switch to another language.
+Set the JSON language field to exactly "{target_language}".
+On English days, choose an established English word with a documented foreign origin.
 Choose a beautiful, culturally rich, or hard-to-translate word.
 Use factual, concise etymology. Avoid speculation. If uncertain, choose a different word.
 Pronunciation must be plain English phonetics (example: soh-breh-MEH-sah). Do NOT use IPA symbols, slashes, or brackets.
 Do not pick a word from the excluded list.
+Avoid close variants of excluded words and repetitive word families or themes.
 
 JSON schema:
 {{
@@ -231,21 +241,46 @@ JSON schema:
   "alt_text": "image accessibility text under 500 chars"
 }}
 """
-    if excluded_words:
-        sample = ", ".join(excluded_words[:200])
+    # Rejections are newest-first and must survive the bounded history window.
+    prompt_exclusions: list[str] = []
+    seen: set[str] = set()
+    for word in [*(rejected_words or []), *(excluded_words or [])]:
+        cleaned = " ".join(word.split())
+        if cleaned and cleaned.casefold() not in seen:
+            seen.add(cleaned.casefold())
+            prompt_exclusions.append(cleaned)
+    if prompt_exclusions:
+        sample = ", ".join(prompt_exclusions[:200])
         prompt += f"\nExcluded words (already used): {sample}\n"
+    if rejected_words:
+        prompt += (
+            "\nRetry feedback: your previous choices were rejected because they already exist "
+            "in the word history.\n"
+            f"Rejected choices in this run (newest first): {json.dumps(rejected_words, ensure_ascii=False)}\n"
+            f"Choose a different, attested {target_language} word. Do not return these choices "
+            "again or change their spelling to evade the check. Keep the same language.\n"
+        )
     try:
         client = anthropic.Anthropic(api_key=api_key)
         response = client.messages.create(
             model=model,
-            max_tokens=700,
+            max_tokens=2048,
             messages=[{"role": "user", "content": prompt}],
         )
-        raw = response.content[0].text
+        if response.stop_reason == "max_tokens":
+            return None, "Claude response was truncated at the output token limit."
+        raw = "".join(block.text for block in response.content if block.type == "text")
+        if not raw.strip():
+            return None, "Claude response contained no text blocks."
         json_text = _extract_json_object(raw)
         if not json_text:
             return None, "Claude response did not contain valid JSON object."
         data = json.loads(json_text)
+        if not isinstance(data, dict):
+            return None, "Claude JSON must be an object."
+        language_error = validate_language(data, target_language)
+        if language_error:
+            return None, language_error
         # Backward compatibility if model returns old keys.
         if not data.get("usage_example_native") and data.get("usage_example"):
             data["usage_example_native"] = data["usage_example"]
@@ -296,12 +331,14 @@ def generate_word_payload(
     allow_fallback: bool,
     max_attempts: int = 3,
     excluded_words: list[str] | None = None,
+    rejected_words: list[str] | None = None,
 ) -> dict:
     """
     Generate one daily payload.
     Claude-only generation (no curated fallback).
     """
     _ = allow_fallback  # Reserved for backwards compatibility; fallback is intentionally disabled.
+    target_language = language_for_date(target_date)
     errors: list[str] = []
     for _ in range(max(1, max_attempts)):
         claude_payload, err = _claude_generate(
@@ -309,6 +346,8 @@ def generate_word_payload(
             model=model,
             target_date=target_date,
             excluded_words=excluded_words,
+            target_language=target_language,
+            rejected_words=rejected_words,
         )
         if claude_payload:
             return claude_payload

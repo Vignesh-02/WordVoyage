@@ -26,6 +26,7 @@ class Settings:
     allow_curated_fallback: bool
     deep_dive_with_image: bool
     quiz_with_image: bool
+    allow_extra_daily_post: bool = False
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -61,4 +62,5 @@ def load_settings() -> Settings:
         allow_curated_fallback=_env_bool("ALLOW_CURATED_FALLBACK", False),
         deep_dive_with_image=_env_bool("DEEP_DIVE_WITH_IMAGE", False),
         quiz_with_image=_env_bool("QUIZ_WITH_IMAGE", False),
+        allow_extra_daily_post=_env_bool("ALLOW_EXTRA_DAILY_POST", False),
     )

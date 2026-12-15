@@ -59,14 +59,32 @@ def _build_hashtag_facets(text: str) -> list[dict]:
 
 
 def _client_login(handle: str, app_password: str):
+    handle = (handle or "").strip()
+    app_password = (app_password or "").strip()
+    if handle.startswith("@"):
+        handle = handle[1:]
     if not handle or not app_password:
         raise RuntimeError("Missing Bluesky credentials. Set BLUESKY_HANDLE and BLUESKY_APP_PASSWORD.")
     try:
-        from atproto import Client
+        from atproto import Client, Request
+        from atproto import exceptions as atproto_exceptions
     except Exception as exc:
         raise RuntimeError("atproto dependency is not available. Install project dependencies first.") from exc
-    client = Client()
-    client.login(handle, app_password)
+    # Use explicit request object for older/newer SDK compatibility.
+    # Request forwards kwargs to httpx.Client, including timeout.
+    client = Client(request=Request(timeout=30.0))
+    try:
+        client.login(handle, app_password)
+    except atproto_exceptions.UnauthorizedError as exc:
+        raise RuntimeError(
+            "Bluesky login failed (403 Unauthorized). "
+            "Verify BLUESKY_HANDLE (e.g. wordvoyage.bsky.social) and BLUESKY_APP_PASSWORD in .env. "
+            "Use an App Password from Bluesky settings (not the account password), "
+            "and remove extra spaces/quotes. "
+            "If credentials are correct, retry from a stable network (disable VPN/proxy) or try again later."
+        ) from exc
+    except atproto_exceptions.InvokeTimeoutError as exc:
+        raise RuntimeError("Bluesky login timed out. Check network/reachability and retry.") from exc
     return client
 
 
@@ -104,7 +122,17 @@ def post_with_image(
     image_bytes = image_file.read_bytes()
     client = _client_login(handle=handle, app_password=app_password)
 
-    upload = client.upload_blob(image_bytes)
+    try:
+        from atproto import exceptions as atproto_exceptions
+    except Exception:
+        atproto_exceptions = None
+
+    try:
+        upload = client.upload_blob(image_bytes)
+    except Exception as exc:
+        if atproto_exceptions and isinstance(exc, atproto_exceptions.InvokeTimeoutError):
+            raise RuntimeError("Bluesky image upload timed out. Retry or check network stability.") from exc
+        raise
     blob = upload.get("blob") if isinstance(upload, dict) else getattr(upload, "blob", None)
     if not blob:
         raise RuntimeError("Failed to upload image blob to Bluesky.")
@@ -134,7 +162,12 @@ def post_with_image(
         ref = {"uri": reply_to_uri, "cid": reply_to_cid}
         record["reply"] = {"root": ref, "parent": ref}
 
-    return _create_record(client, record)
+    try:
+        return _create_record(client, record)
+    except Exception as exc:
+        if atproto_exceptions and isinstance(exc, atproto_exceptions.InvokeTimeoutError):
+            raise RuntimeError("Bluesky post creation timed out. Retry or check network stability.") from exc
+        raise
 
 
 def post_text(
@@ -159,4 +192,13 @@ def post_text(
     if reply_to_uri and reply_to_cid:
         ref = {"uri": reply_to_uri, "cid": reply_to_cid}
         record["reply"] = {"root": ref, "parent": ref}
-    return _create_record(client, record)
+    try:
+        from atproto import exceptions as atproto_exceptions
+    except Exception:
+        atproto_exceptions = None
+    try:
+        return _create_record(client, record)
+    except Exception as exc:
+        if atproto_exceptions and isinstance(exc, atproto_exceptions.InvokeTimeoutError):
+            raise RuntimeError("Bluesky text post timed out. Retry or check network stability.") from exc
+        raise
