@@ -7,6 +7,43 @@ from datetime import date
 from wordvoyage.generate.language_rotation import language_for_date, validate_language
 
 
+class ClaudeAccountError(RuntimeError):
+    """A Claude API error that retrying the same request cannot fix."""
+
+
+# 400/401/403/404 mean the request or account is wrong (bad key, no credits,
+# unknown model, invalid request). The identical retry would fail the same way.
+_NON_RETRYABLE_ERRORS = (
+    "BadRequestError",
+    "AuthenticationError",
+    "PermissionDeniedError",
+    "NotFoundError",
+)
+
+
+def _non_retryable_error_types(anthropic_module) -> tuple[type, ...]:
+    types = (getattr(anthropic_module, name, None) for name in _NON_RETRYABLE_ERRORS)
+    return tuple(t for t in types if isinstance(t, type))
+
+
+def _account_error_message(exc: Exception) -> str:
+    status = getattr(exc, "status_code", "?")
+    detail = getattr(exc, "message", None) or str(exc)
+    request_id = getattr(exc, "request_id", None)
+    hint = ""
+    if "credit balance" in detail.lower():
+        hint = (
+            " Add credits in the Claude Console under Plans & Billing, "
+            "then rerun the job."
+        )
+    elif status == 401:
+        hint = " Check that CLAUDE_API_KEY is set to a valid, active key."
+    elif status == 404:
+        hint = " Check that CLAUDE_MODEL names a model your account can use."
+    suffix = f" (request_id: {request_id})" if request_id else ""
+    return f"Claude API rejected the request [{status}]: {detail}.{hint} Not retrying.{suffix}"
+
+
 def _extract_json_object(text: str) -> str | None:
     stripped = text.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
@@ -260,6 +297,7 @@ JSON schema:
             f"Choose a different, attested {target_language} word. Do not return these choices "
             "again or change their spelling to evade the check. Keep the same language.\n"
         )
+    non_retryable = _non_retryable_error_types(anthropic)
     try:
         client = anthropic.Anthropic(api_key=api_key)
         response = client.messages.create(
@@ -320,6 +358,8 @@ JSON schema:
         data["source"] = f"claude:{model}"
         return data, ""
     except Exception as exc:
+        if non_retryable and isinstance(exc, non_retryable):
+            raise ClaudeAccountError(_account_error_message(exc)) from exc
         return None, f"Claude request failed: {exc}"
 
 
