@@ -32,5 +32,6 @@ env/
 artifacts/
 *.log
 
+output/buenavista-social/
 
 docs/project_runbook_and_interview_qa.md
