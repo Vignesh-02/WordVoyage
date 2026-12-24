@@ -9,10 +9,10 @@ from uuid import uuid4
 from wordvoyage.content.post_copy import build_main_caption
 from wordvoyage.config import Settings
 from wordvoyage.generate.claude_writer import generate_word_payload
-from wordvoyage.generate.language_rotation import language_for_date
+from wordvoyage.generate.language_rotation import language_for_date, matches_rotation_language
 from wordvoyage.publish.bluesky_client import post_with_image
 from wordvoyage.render.card_renderer import render_card_image
-from wordvoyage.storage.repositories import claim_word_if_new, load_used_word_terms
+from wordvoyage.storage.repositories import claim_word_if_new, load_used_word_history
 from wordvoyage.storage.thread_state import PostRef, is_synthetic_ref, set_post_ref, set_slot_context, synthetic_ref
 
 
@@ -20,22 +20,26 @@ def _norm_word(value: str) -> str:
     return " ".join(str(value).split()).strip().casefold()
 
 
-def _load_used_words_from_artifacts(output_dir: Path) -> list[str]:
+def _load_used_history_from_artifacts(output_dir: Path) -> list[tuple[str, str]]:
     """
-    Best-effort history fallback from local artifacts so uniqueness remains strong
-    even if DB branch was reset or changed.
+    Best-effort (word, language) history from local artifacts, newest first, so
+    uniqueness remains strong even if DB branch was reset or changed.
     """
-    used: list[str] = []
+    used: list[tuple[str, str]] = []
     pattern = output_dir.glob("**/main_reveal/intended_post_main_reveal.json")
     for path in sorted(pattern, reverse=True):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             word = str(data.get("word", "")).strip()
             if word:
-                used.append(word)
+                used.append((word, str(data.get("language", "")).strip()))
         except Exception:
             continue
     return used
+
+
+def _load_used_words_from_artifacts(output_dir: Path) -> list[str]:
+    return [word for word, _ in _load_used_history_from_artifacts(output_dir)]
 
 
 def run_main_reveal_job(settings: Settings, now_utc: datetime) -> None:
@@ -102,10 +106,20 @@ def _run_main_reveal_job(settings: Settings, now_utc: datetime, day_root: Path, 
     run_dir = day_root / "main_reveal"
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    used_words_db = load_used_word_terms(settings.database_url, limit=5000)
-    used_words_artifacts = _load_used_words_from_artifacts(settings.output_dir)
-    used_words = list(dict.fromkeys([*used_words_db, *used_words_artifacts]))
+    history = [
+        *load_used_word_history(settings.database_url, limit=5000),
+        *_load_used_history_from_artifacts(settings.output_dir),
+    ]
+    # Every past word, any language: the hard duplicate check below.
+    used_words = list(dict.fromkeys(word for word, _ in history))
     used_words_norm = {_norm_word(w) for w in used_words if _norm_word(w)}
+    # Only today's language goes into the prompt, so the list stays short and
+    # complete instead of dropping the oldest (and most famous) words.
+    prompt_words = list(dict.fromkeys(
+        word for word, language in history if matches_rotation_language(language, target_language)
+    ))
+    print(f"Excluding {len(prompt_words)} past {target_language} words in the prompt "
+          f"({len(used_words)} words in full history).")
     payload = None
     claim_done = False
     max_claim_attempts = 20
@@ -143,7 +157,7 @@ def _run_main_reveal_job(settings: Settings, now_utc: datetime, day_root: Path, 
             api_key=settings.claude_api_key,
             model=settings.claude_model,
             allow_fallback=settings.allow_curated_fallback,
-            excluded_words=used_words,
+            excluded_words=prompt_words,
             rejected_words=rejected_words,
         )
         candidate_norm = _norm_word(candidate.get("word", ""))

@@ -7,8 +7,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from wordvoyage.generate.claude_writer import generate_word_payload
-from wordvoyage.generate.language_rotation import language_for_date, validate_language
+from wordvoyage.generate.claude_writer import MAX_PROMPT_EXCLUSIONS, generate_word_payload
+from wordvoyage.generate.language_rotation import (
+    language_for_date,
+    matches_rotation_language,
+    validate_language,
+)
 
 
 def test_full_cycle_and_repeat():
@@ -82,7 +86,7 @@ def test_main_job_uses_local_date_and_keeps_duplicate_protection(monkeypatch, tm
 
     # UTC October 7 is still October 6 in New York: Spanish, not Japanese.
     create = fake_api(monkeypatch, [payload(word="oldword"), payload()])
-    monkeypatch.setattr(main_reveal, "load_used_word_terms", lambda *a, **kw: ["oldword"])
+    monkeypatch.setattr(main_reveal, "load_used_word_history", lambda *a, **kw: [("oldword", "Spanish")])
     monkeypatch.setattr(main_reveal, "render_card_image", lambda **kw: (tmp_path / "card.png", "sunset"))
     publish = Mock()
     claim = Mock()
@@ -130,7 +134,7 @@ def test_incomplete_responses_are_rejected(monkeypatch, stop_reason, blocks, err
 
 
 def test_retry_feedback_survives_large_history_and_validation_retry(monkeypatch):
-    history = [f"old{i}" for i in range(250)] + ["sobremesa", "SOBREMESA"]
+    history = [f"old{i}" for i in range(MAX_PROMPT_EXCLUSIONS + 50)] + ["sobremesa", "SOBREMESA"]
     rejected = ["sobremesa", "  Sobremesa  "]
     create = fake_api(monkeypatch, [payload("German"), payload(word="newword")])
     generate_word_payload(date(2026, 10, 6), "key", "model", allow_fallback=False,
@@ -139,8 +143,8 @@ def test_retry_feedback_survives_large_history_and_validation_retry(monkeypatch)
         prompt = call.kwargs["messages"][0]["content"]
         exclusions = prompt.split("Excluded words (already used): ")[1].splitlines()[0].split(", ")
         assert exclusions[0] == "sobremesa"
-        assert len(exclusions) == 200
-        assert len({w.casefold() for w in exclusions}) == 200
+        assert len(exclusions) == MAX_PROMPT_EXCLUSIONS
+        assert len({w.casefold() for w in exclusions}) == MAX_PROMPT_EXCLUSIONS
         assert "Retry feedback:" in prompt
         assert "Choose a different, attested Spanish word" in prompt
     assert history[-2:] == ["sobremesa", "SOBREMESA"]
@@ -151,11 +155,11 @@ def test_retry_feedback_survives_large_history_and_validation_retry(monkeypatch)
 def test_duplicate_feedback_and_audit_log_in_main_job(monkeypatch, tmp_path, source):
     from wordvoyage.jobs import main_reveal
 
-    history = [f"old{i}" for i in range(250)]
+    history = [(f"old{i}", "Spanish") for i in range(250)]
     if source == "history":
-        history.append("repeated")
+        history.append(("repeated", "Spanish"))
     create = fake_api(monkeypatch, [payload(word="repeated"), payload(word=" REPEATED "), payload()])
-    monkeypatch.setattr(main_reveal, "load_used_word_terms", lambda *a, **kw: history)
+    monkeypatch.setattr(main_reveal, "load_used_word_history", lambda *a, **kw: history)
     monkeypatch.setattr(main_reveal, "render_card_image", lambda **kw: (tmp_path / "card.png", "sunset"))
     claim = Mock(side_effect=[False, True])
     publish = Mock(return_value={"uri": "at://test/post/1", "cid": "test"})
@@ -191,7 +195,7 @@ def test_duplicate_exhaustion_logs_every_attempt_without_publishing(monkeypatch,
     from wordvoyage.jobs import main_reveal
 
     create = fake_api(monkeypatch, [payload()] * 20)
-    monkeypatch.setattr(main_reveal, "load_used_word_terms", lambda *a, **kw: ["sobremesa"])
+    monkeypatch.setattr(main_reveal, "load_used_word_history", lambda *a, **kw: [("sobremesa", "Spanish")])
     publish, render = Mock(), Mock()
     monkeypatch.setattr(main_reveal, "post_with_image", publish)
     monkeypatch.setattr(main_reveal, "render_card_image", render)
@@ -210,3 +214,44 @@ def test_duplicate_exhaustion_logs_every_attempt_without_publishing(monkeypatch,
     assert create.call_count == 20
     publish.assert_not_called()
     render.assert_not_called()
+
+
+@pytest.mark.parametrize("label,target,expected", [
+    ("German", "German", True),
+    ("english with Greek origins", "English", True),
+    ("Latin (English heritage)", "English", True),
+    ("Portuguese (Brazil)", "Brazilian Portuguese", True),
+    ("Brazilian Portuguese", "Brazilian Portuguese", True),
+    ("Sanskrit", "Japanese", False),
+    ("", "German", False),
+    (None, "German", False),
+])
+def test_matches_rotation_language(label, target, expected):
+    assert matches_rotation_language(label, target) is expected
+
+
+def test_prompt_lists_every_past_word_in_todays_language(monkeypatch, tmp_path):
+    """Old famous words must stay in the prompt however long the history grows."""
+    from wordvoyage.jobs import main_reveal
+
+    # 2026-10-12 is a German day. Newest first: 600 Spanish words, then the
+    # oldest German posts, which a newest-N window would have dropped.
+    history = [(f"palabra{i}", "Spanish") for i in range(600)]
+    history += [("Fernweh", "German"), ("Weltschmerz", "German"), ("komorebi", "Japanese")]
+    assert language_for_date(date(2026, 10, 12)) == "German"
+    create = fake_api(monkeypatch, [payload("German", word="komorebi"), payload("German", word="Feierabend")])
+    monkeypatch.setattr(main_reveal, "load_used_word_history", lambda *a, **kw: history)
+    monkeypatch.setattr(main_reveal, "render_card_image", lambda **kw: (tmp_path / "card.png", "sunset"))
+    monkeypatch.setattr(main_reveal, "post_with_image", Mock())
+    settings = SimpleNamespace(timezone=ZoneInfo("America/New_York"), output_dir=tmp_path,
+        database_url="", claude_api_key="key", claude_model="model", allow_curated_fallback=False,
+        posting_enabled=False, dry_run=True, card_theme="sunset")
+    main_reveal.run_main_reveal_job(settings, datetime(2026, 10, 12, 17, tzinfo=timezone.utc))
+
+    first_prompt = create.call_args_list[0].kwargs["messages"][0]["content"]
+    exclusions = first_prompt.split("Excluded words (already used): ")[1].splitlines()[0].split(", ")
+    assert exclusions == ["Fernweh", "Weltschmerz"]
+    # A cross-language repeat is still caught by the full-history check.
+    assert create.call_count == 2
+    log = json.loads((tmp_path / "2026-10-12/main_reveal/intended_post_main_reveal.json").read_text())
+    assert log["word"] == "Feierabend"

@@ -28,7 +28,7 @@ def harness(monkeypatch, tmp_path):
     claim = Mock(return_value=True)
     publish = Mock(return_value={'uri': 'at://did:plc:test/app.bsky.feed.post/1', 'cid': 'real-cid'})
     render = Mock(return_value=(tmp_path / 'card.png', 'sunset'))
-    for name, mock in [('generate_word_payload', generate), ('load_used_word_terms', history),
+    for name, mock in [('generate_word_payload', generate), ('load_used_word_history', history),
                        ('claim_word_if_new', claim), ('post_with_image', publish), ('render_card_image', render)]:
         monkeypatch.setattr(main_reveal, name, mock)
     return SimpleNamespace(settings=settings, root=tmp_path / '2026-10-06', generate=generate,

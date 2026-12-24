@@ -132,14 +132,17 @@ Run offline tests with `python -m pytest -q` (install `pytest` first).
 
 ## No-Repeat Enforcement
 
-- `main_reveal` now loads previously used words from Postgres.
-- It asks Claude to avoid those words.
+- `main_reveal` now loads previously used words and their languages from Postgres
+  and local artifacts.
+- The prompt lists every past word in today's language (matched loosely, so
+  labels like "English with Greek origins" count as English). Words in other
+  languages are left out of the prompt so the list stays complete as history grows.
 - Before live posting, it claims `(word, language)` in `words` table via unique constraint.
 - If duplicate is detected, it regenerates automatically.
 - Duplicate retries explicitly explain the rejection to Claude. Rejected words
-  are placed first in the next prompt's 200-word exclusion window, with
-  case-insensitive deduplication. The full loaded history is still checked in
-  Python, and the database uniqueness check remains in place.
+  are placed first in the next prompt's exclusion list (capped at 500 words),
+  with case-insensitive deduplication. The full history across all languages is
+  still checked in Python, and the database uniqueness check remains in place.
 - Each duplicate candidate is printed by name and appended to
   `artifacts/<YYYY-MM-DD>/main_reveal/duplicate_rejections.jsonl`, including its
   language, model, attempt number, rejection reason, and UTC timestamps. Repeated

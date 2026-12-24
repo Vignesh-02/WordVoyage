@@ -11,9 +11,9 @@ def upsert_daily_post_stub(post_date: date, slot: str) -> None:
     _ = (post_date, slot)
 
 
-def load_used_word_terms(database_url: str, limit: int = 1000) -> list[str]:
+def load_used_word_history(database_url: str, limit: int = 5000) -> list[tuple[str, str]]:
     """
-    Return recent used word terms for prompt-level avoidance.
+    Return recent used (word, language) pairs, newest first.
     """
     if not database_url:
         return []
@@ -21,7 +21,7 @@ def load_used_word_terms(database_url: str, limit: int = 1000) -> list[str]:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT word
+                SELECT word, language_name
                 FROM words
                 ORDER BY created_at DESC
                 LIMIT %s
@@ -29,7 +29,7 @@ def load_used_word_terms(database_url: str, limit: int = 1000) -> list[str]:
                 (limit,),
             )
             rows = cur.fetchall()
-    return [str(r[0]).strip() for r in rows if str(r[0]).strip()]
+    return [(str(r[0]).strip(), str(r[1] or "").strip()) for r in rows if str(r[0]).strip()]
 
 
 def claim_word_if_new(database_url: str, payload: dict[str, Any]) -> bool:

@@ -7,6 +7,11 @@ from datetime import date
 from wordvoyage.generate.language_rotation import language_for_date, validate_language
 
 
+# Upper bound on words listed in the prompt. The job passes only today's
+# language, which is far below this; the cap just guards prompt size.
+MAX_PROMPT_EXCLUSIONS = 500
+
+
 class ClaudeAccountError(RuntimeError):
     """A Claude API error that retrying the same request cannot fix."""
 
@@ -287,7 +292,7 @@ JSON schema:
             seen.add(cleaned.casefold())
             prompt_exclusions.append(cleaned)
     if prompt_exclusions:
-        sample = ", ".join(prompt_exclusions[:200])
+        sample = ", ".join(prompt_exclusions[:MAX_PROMPT_EXCLUSIONS])
         prompt += f"\nExcluded words (already used): {sample}\n"
     if rejected_words:
         prompt += (
