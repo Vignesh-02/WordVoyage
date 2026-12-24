@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 
 BASE_TAGS = ["#LangSky", "#WordVoyage"]
 MAX_BSKY_TEXT = 295
@@ -52,34 +54,46 @@ def _clip(text: str, max_len: int) -> str:
     return cleaned[: max(1, max_len - 3)].rstrip() + "..."
 
 
-def _short_meaning_no_ellipsis(text: str, max_len: int = 96) -> str:
+def _fit_meaning(text: str, max_len: int) -> str:
+    """Fit the meaning into max_len characters without cutting a word in half.
+
+    Order of preference: the full meaning, its first sentence, then the
+    longest run of whole words followed by an ellipsis.
+    """
     cleaned = " ".join(str(text).split()).strip()
-    if not cleaned:
-        return ""
-    first_sentence = cleaned.split(".")[0].strip()
-    candidate = first_sentence if first_sentence else cleaned
-    if len(candidate) <= max_len:
-        return candidate
-    return candidate[:max_len].rstrip(" ,;:-")
+    if len(cleaned) <= max_len:
+        return cleaned
+    first_sentence = re.split(r"(?<=[.!?])\s+", cleaned, maxsplit=1)[0]
+    if len(first_sentence) <= max_len:
+        return first_sentence
+    cut = cleaned[: max(1, max_len - 1)]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:-") + "…"
 
 
 def build_main_caption(payload: dict) -> str:
     word = payload["word"]
     language = payload["language"]
     pronunciation = str(payload.get("pronunciation", "")).strip()
-    meaning = _short_meaning_no_ellipsis(payload.get("meaning", ""), 96)
+    tags = main_hashtags_for(language)
 
     language_origin = language
     if pronunciation:
         language_origin = f"{language} · {pronunciation}"
 
-    body = (
-        f"Today's word is '{word}' ({language_origin}).\n"
-        f"Meaning: {meaning}\n\n"
-        "Have you seen this word before?\n"
-        "Tell us how you use it."
-    )
-    return _fit_caption(body, main_hashtags_for(language))
+    def body_with(meaning: str) -> str:
+        return (
+            f"Today's word is '{word}' ({language_origin}).\n"
+            f"Meaning: {meaning}\n\n"
+            "Have you seen this word before?\n"
+            "Tell us how you use it."
+        )
+
+    # Give the meaning whatever room the rest of the caption leaves.
+    fixed_len = len(body_with("")) + len(f"\n\n{tags}")
+    meaning = _fit_meaning(payload.get("meaning", ""), max(1, MAX_BSKY_TEXT - fixed_len))
+    return _fit_caption(body_with(meaning), tags)
 
 
 def build_deep_dive_caption(payload: dict) -> str:
